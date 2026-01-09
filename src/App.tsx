@@ -1,33 +1,125 @@
 import React, { useState } from 'react';
 import MedicationSearch from './components/MedicationSearch';
 import MedicationInfo from './components/MedicationInfo';
+import MultiMedicationInfo from './components/MultiMedicationInfo';
 import LoadingSpinner from './components/LoadingSpinner';
 import { searchMedication } from './services/openfdaApi';
-import { MedicationInfo as MedicationInfoType, APIError } from './types/medication';
+import { synthesizeMedicationInfo } from './services/geminiApi';
+import { analyzeCompatibility } from './services/compatibilityApi';
+import { MedicationInfo as MedicationInfoType, APIError, DemographicInfo, ViewMode, PersonalizedMedicationData, MedicationResult, CompatibilityAnalysis } from './types/medication';
 
 function App() {
-  const [medicationData, setMedicationData] = useState<MedicationInfoType | null>(null);
+  const [medicationResults, setMedicationResults] = useState<MedicationResult[]>([]);
+  const [compatibilityAnalysis, setCompatibilityAnalysis] = useState<CompatibilityAnalysis | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSearch = async (medicationName: string) => {
+  const handleSearch = async (medicationNames: string[], demographics: DemographicInfo) => {
     setIsLoading(true);
+    setIsSynthesizing(false);
+    setIsAnalyzing(false);
     setError(null);
-    setMedicationData(null);
+    setMedicationResults([]);
+    setCompatibilityAnalysis(null);
 
     try {
-      const result = await searchMedication(medicationName);
+      // Step 1: Fetch all medications from OpenFDA
+      const results: MedicationResult[] = [];
       
-      if ('message' in result) {
-        // It's an error
-        setError((result as APIError).message);
-      } else {
-        // It's medication data
-        setMedicationData(result as MedicationInfoType);
+      for (const medName of medicationNames) {
+        try {
+          const result = await searchMedication(medName);
+          if ('message' in result) {
+            results.push({
+              medication: { name: medName, dosages: [], sideEffects: [] },
+              error: (result as APIError).message
+            });
+          } else {
+            results.push({
+              medication: result as MedicationInfoType
+            });
+          }
+        } catch (err) {
+          results.push({
+            medication: { name: medName, dosages: [], sideEffects: [] },
+            error: 'Failed to fetch medication information'
+          });
+        }
+      }
+
+      setMedicationResults(results);
+      setIsLoading(false);
+
+      // Step 2: Generate personalized summaries for each medication
+      const validResults = results.filter(r => !r.error && r.medication);
+      if (validResults.length > 0 && (demographics.ageRange || demographics.gender)) {
+        console.log('Demographics provided, starting synthesis for', validResults.length, 'medications');
+        setIsSynthesizing(true);
+        
+        // Process medications in parallel for better performance
+        const synthesisPromises = validResults.map(async (result) => {
+          try {
+            const synthesisResult = await synthesizeMedicationInfo(result.medication, demographics);
+            if (!('message' in synthesisResult)) {
+              return {
+                ...result,
+                personalizedData: {
+                  ...synthesisResult,
+                  medicationName: result.medication.name
+                }
+              };
+            } else {
+              console.warn('Failed to synthesize for', result.medication.name, ':', synthesisResult.message);
+              return result;
+            }
+          } catch (err) {
+            console.error('Error synthesizing for', result.medication.name, ':', err);
+            return result;
+          }
+        });
+
+        const updatedResults = await Promise.all(synthesisPromises);
+        setMedicationResults(updatedResults);
+        setIsSynthesizing(false);
+
+        // Step 3: Analyze compatibility if we have 2+ medications
+        if (updatedResults.filter(r => !r.error).length >= 2) {
+          console.log('Analyzing compatibility for', updatedResults.filter(r => !r.error).length, 'medications');
+          setIsAnalyzing(true);
+          try {
+            const compatibilityResult = await analyzeCompatibility(updatedResults);
+            if (!('message' in compatibilityResult)) {
+              setCompatibilityAnalysis(compatibilityResult);
+            } else {
+              console.warn('Compatibility analysis failed:', compatibilityResult.message);
+            }
+          } catch (err) {
+            console.error('Error analyzing compatibility:', err);
+          } finally {
+            setIsAnalyzing(false);
+          }
+        }
+      } else if (validResults.length >= 2) {
+        // Analyze compatibility even without demographics
+        console.log('Analyzing compatibility for', validResults.length, 'medications (no demographics)');
+        setIsAnalyzing(true);
+        try {
+          const compatibilityResult = await analyzeCompatibility(results);
+          if (!('message' in compatibilityResult)) {
+            setCompatibilityAnalysis(compatibilityResult);
+          } else {
+            console.warn('Compatibility analysis failed:', compatibilityResult.message);
+          }
+        } catch (err) {
+          console.error('Error analyzing compatibility:', err);
+        } finally {
+          setIsAnalyzing(false);
+        }
       }
     } catch (err) {
       setError('An unexpected error occurred. Please try again.');
-    } finally {
       setIsLoading(false);
     }
   };
@@ -38,10 +130,10 @@ function App() {
       <header className="bg-white shadow-md">
         <div className="max-w-7xl mx-auto px-4 py-6">
           <h1 className="text-3xl font-bold text-gray-800">
-            Medication Information Lookup
+            Medication Compatibility Checker
           </h1>
           <p className="text-gray-600 mt-2">
-            Search for medication dosages and side effects
+            Check compatibility and get personalized information for multiple medications
           </p>
         </div>
       </header>
@@ -50,14 +142,19 @@ function App() {
       <main className="max-w-7xl mx-auto px-4 py-8">
         {/* Search Section */}
         <div className="mb-8">
-          <MedicationSearch onSearch={handleSearch} isLoading={isLoading} />
+          <MedicationSearch 
+            onSearch={handleSearch}
+            isLoading={isLoading || isSynthesizing || isAnalyzing} 
+          />
         </div>
 
         {/* Loading State */}
-        {isLoading && <LoadingSpinner />}
+        {(isLoading || isSynthesizing || isAnalyzing) && (
+          <LoadingSpinner />
+        )}
 
         {/* Error State */}
-        {error && !isLoading && (
+        {error && !isLoading && !isSynthesizing && !isAnalyzing && (
           <div className="max-w-2xl mx-auto bg-red-50 border-l-4 border-red-500 rounded-lg p-6 shadow-md">
             <div className="flex items-center">
               <div className="flex-shrink-0">
@@ -74,12 +171,24 @@ function App() {
         )}
 
         {/* Medication Information */}
-        {medicationData && !isLoading && (
-          <MedicationInfo medication={medicationData} />
+        {medicationResults.length > 0 && !isLoading && !isSynthesizing && !isAnalyzing && (
+          medicationResults.length === 1 ? (
+            <MedicationInfo 
+              medication={medicationResults[0].medication} 
+              personalizedSummary={medicationResults[0].personalizedData}
+              viewMode="personalized"
+              onViewModeChange={() => {}}
+            />
+          ) : (
+            <MultiMedicationInfo 
+              medicationResults={medicationResults}
+              compatibilityAnalysis={compatibilityAnalysis}
+            />
+          )
         )}
 
         {/* Empty State */}
-        {!medicationData && !isLoading && !error && (
+        {medicationResults.length === 0 && !isLoading && !isSynthesizing && !isAnalyzing && !error && (
           <div className="max-w-2xl mx-auto text-center py-12">
             <svg
               className="mx-auto h-12 w-12 text-gray-400"
@@ -94,9 +203,9 @@ function App() {
                 d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
               />
             </svg>
-            <h3 className="mt-4 text-lg font-medium text-gray-900">Search for a medication</h3>
+            <h3 className="mt-4 text-lg font-medium text-gray-900">Check Medication Compatibility</h3>
             <p className="mt-2 text-sm text-gray-500">
-              Enter a medication name above to view dosages and side effects information.
+              Follow the steps above to check compatibility and get personalized information for your medications.
             </p>
           </div>
         )}

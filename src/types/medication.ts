@@ -60,3 +60,58 @@ export interface APIError {
   message: string;
   code?: number;
 }
+
+// Demographic information
+export interface DemographicInfo {
+  ageRange?: string;
+  gender?: string;
+}
+
+// View mode for medication display
+export type ViewMode = 'standard' | 'personalized';
+
+// Personalized medication information
+export interface PersonalizedMedicationInfo extends MedicationInfo {
+  personalizedSummary?: string;
+}
+
+// Personalized medication data structure from AI (JSON format)
+export interface PersonalizedMedicationData {
+  medicationName?: string; // Medication identifier
+  dosage?: string[];
+  sideEffects?: string[];
+  warnings?: string[];
+  drugInteractions?: string[];
+}
+
+// Multi-medication search state
+export interface MultiMedicationSearch {
+  numberOfMeds: number;
+  medicationNames: string[];
+  demographics: DemographicInfo;
+}
+
+// Medication result with personalized data
+export interface MedicationResult {
+  medication: MedicationInfo;
+  personalizedData?: PersonalizedMedicationData;
+  error?: string;
+}
+
+// Compatibility analysis result
+export interface CompatibilityAnalysis {
+  overallStatus: 'safe' | 'caution' | 'warning' | 'danger';
+  riskLevel: 'low' | 'medium' | 'high';
+  summary: string;
+  interactions: MedicationInteraction[];
+  recommendations: string[];
+}
+
+// Interaction between two medications
+export interface MedicationInteraction {
+  medication1: string;
+  medication2: string;
+  severity: 'mild' | 'moderate' | 'severe';
+  description: string;
+  recommendation: string;
+}
